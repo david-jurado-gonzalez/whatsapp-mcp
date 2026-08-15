@@ -1,0 +1,12 @@
+# Dependencias
+node_modules/
+
+# Sesión de WhatsApp (credenciales del dispositivo vinculado) — nunca versionar
+session/
+
+# QR temporal y adjuntos descargados
+qr.png
+media/
+
+# Logs y temporales
+*.log

@@ -1,0 +1,14 @@
+{
+  "name": "whatsapp-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Servidor MCP de WhatsApp basado en Baileys (WebSocket, sin navegador). Envío y recepción de texto, adjuntos (imagen/documento/audio/vídeo) y botoneras interactivas.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^7.0.0-rc14",
+    "qrcode": "^1.5.4"
+  }
+}
