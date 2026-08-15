@@ -216,7 +216,19 @@ rl.on('line', async (line) => {
           }
         });
         const wa = generateWAMessageFromContent(jid, content, { userJid: sock.user.id });
-        await sock.relayMessage(jid, wa.message, { messageId: wa.key.id });
+        const bizNode = {
+          tag: 'biz',
+          attrs: {
+            actual_actors: '2',
+            host_storage: '2',
+            privacy_mode_ts: Math.floor(Date.now() / 1000).toString()
+          },
+          content: [
+            { tag: 'interactive', attrs: { type: 'native_flow', v: '1' }, content: [{ tag: 'native_flow', attrs: { v: '9', name: 'mixed' } }] },
+            { tag: 'quality_control', attrs: { source_type: 'third_party' } }
+          ]
+        };
+        await sock.relayMessage(jid, wa.message, { messageId: wa.key.id, additionalNodes: [bizNode] });
         respond(id, { content: [{ type: 'text', text: JSON.stringify({ status: 'sent', buttons: buttons.length, to: args.to }) }] });
       } else if (name === 'whatsapp_get_messages') {
         requireReady();
