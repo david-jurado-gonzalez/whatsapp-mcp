@@ -205,8 +205,12 @@ rl.on('line', async (line) => {
               messageContextInfo: { deviceListMetadata: {}, deviceListMetadataVersion: 2 },
               interactiveMessage: {
                 body: { text: args.text },
-                footer: args.footer ? { text: args.footer } : undefined,
-                nativeFlowMessage: { buttons }
+                footer: { text: args.footer || '' },
+                header: { title: args.header || '', subtitle: '', hasMediaAttachment: false },
+                nativeFlowMessage: {
+                  buttons,
+                  messageParamsJson: JSON.stringify({ from: 'api', templateId: '' })
+                }
               }
             }
           }
@@ -332,6 +336,7 @@ function toolsList() {
           to: { type: 'string', description: 'Número internacional sin + o JID' },
           text: { type: 'string', description: 'Texto del mensaje' },
           footer: { type: 'string', description: 'Pie opcional' },
+          header: { type: 'string', description: 'Título de cabecera opcional' },
           buttons: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, text: { type: 'string' } }, required: ['id', 'text'] }, description: 'Lista de botones { id, text }' }
         },
         required: ['to', 'text', 'buttons']
