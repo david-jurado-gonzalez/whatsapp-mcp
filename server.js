@@ -11,6 +11,31 @@ const MEDIA_DIR = path.join(os.homedir(), '.whatsapp-mcp', 'media');
 let sock = null;
 let isReady = false;
 let qrAvailable = false;
+let ownLid = null;
+
+// Buffer de mensajes recientes (entrantes y propios) para las herramientas de lectura.
+// Baileys 7 no expone loadMessages; se captura aquí lo que llega por messages.upsert.
+const messageBuffer = [];
+const MAX_BUFFER = 200;
+
+function bufferMessage(msg) {
+  if (!msg || !msg.key) return;
+  messageBuffer.push(msg);
+  if (messageBuffer.length > MAX_BUFFER) messageBuffer.shift();
+}
+
+function filterBuffer(jid) {
+  if (!jid) return messageBuffer;
+  const digits = jid.replace(/[^0-9]/g, '');
+  return messageBuffer.filter((m) => {
+    if (!m.key) return false;
+    const rj = String(m.key.remoteJid || '');
+    if (rj === jid || rj === ownLid) return true;
+    if (m.key.participant === jid || m.key.participant === ownLid) return true;
+    const rjDigits = rj.replace(/[^0-9]/g, '');
+    return !!(digits && (rjDigits.endsWith(digits) || digits.endsWith(rjDigits)));
+  });
+}
 
 const MIME_BY_EXT = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp',
@@ -123,6 +148,7 @@ async function startClient() {
     if (connection === 'open') {
       isReady = true;
       qrAvailable = false;
+      ownLid = sock.user && sock.user.id ? String(sock.user.id).replace(/:\d+@/, '@') : null;
       sendEvent({ type: 'ready', message: 'WhatsApp conectado' });
     }
     if (connection === 'close') {
@@ -137,6 +163,7 @@ async function startClient() {
 
   sock.ev.on('messages.upsert', (m) => {
     for (const msg of m.messages) {
+      bufferMessage(msg);
       if (!msg.key || msg.key.fromMe) continue;
       sendEvent({ type: 'message', from: msg.key.remoteJid, body: messageBody(msg).slice(0, 200) });
     }
@@ -232,29 +259,29 @@ rl.on('line', async (line) => {
         respond(id, { content: [{ type: 'text', text: JSON.stringify({ status: 'sent', buttons: buttons.length, to: args.to }) }] });
       } else if (name === 'whatsapp_get_messages') {
         requireReady();
-        const jid = toJid(args.to);
-        const msgs = await sock.loadMessages(jid, args.limit || 20);
+        const jid = args.to ? toJid(args.to) : null;
+        const msgs = filterBuffer(jid).slice(-(args.limit || 20));
         const lista = msgs.map((m) => {
           const media = mediaInfo(m);
-          const buttons = extractButtons(m);
+          const btns = extractButtons(m);
           return {
             id: m.key && m.key.id,
             from: m.key && m.key.fromMe ? 'yo' : (m.key && m.key.remoteJid),
             body: messageBody(m),
             ts: m.messageTimestamp || null,
             media: media || null,
-            buttons: buttons.length ? buttons : null
+            buttons: btns.length ? btns : null
           };
         });
-        respond(id, { content: [{ type: 'text', text: JSON.stringify({ messages: lista }) }] });
+        respond(id, { content: [{ type: 'text', text: JSON.stringify({ total: messageBuffer.length, messages: lista }) }] });
       } else if (name === 'whatsapp_download_media') {
         requireReady();
-        const jid = toJid(args.to);
-        const msgs = await sock.loadMessages(jid, 50);
+        const jid = args.to ? toJid(args.to) : null;
+        const msgs = filterBuffer(jid);
         const target = args.messageId
           ? msgs.find((m) => m.key && m.key.id === args.messageId)
-          : msgs.find((m) => mediaInfo(m));
-        if (!target || !mediaInfo(target)) throw new Error('No se encontró un mensaje con media');
+          : [...msgs].reverse().find((m) => mediaInfo(m));
+        if (!target || !mediaInfo(target)) throw new Error('No se encontró un mensaje con media en el buffer');
         const buf = await downloadMediaMessage(target);
         const info = mediaInfo(target);
         const ext = EXT_BY_MIME[info.mimeType] || 'bin';
@@ -265,12 +292,12 @@ rl.on('line', async (line) => {
         respond(id, { content: [{ type: 'text', text: JSON.stringify({ path: out, type: info.type, mimeType: info.mimeType, size: buf.length }) }] });
       } else if (name === 'whatsapp_press_button') {
         requireReady();
-        const jid = toJid(args.to);
-        const msgs = await sock.loadMessages(jid, 50);
+        const jid = args.to ? toJid(args.to) : null;
+        const msgs = filterBuffer(jid);
         const target = args.messageId
           ? msgs.find((m) => m.key && m.key.id === args.messageId)
-          : msgs.find((m) => buttonKind(m));
-        if (!target || !buttonKind(target)) throw new Error('No se encontró un mensaje con botones');
+          : [...msgs].reverse().find((m) => buttonKind(m));
+        if (!target || !buttonKind(target)) throw new Error('No se encontró un mensaje con botones en el buffer');
         const kind = buttonKind(target);
         const buttons = extractButtons(target);
         const elegido = buttons.find((b) => b.id === args.buttonId) || buttons.find((b) => b.text === args.buttonText) || buttons[0];
@@ -360,10 +387,9 @@ function toolsList() {
       inputSchema: {
         type: 'object',
         properties: {
-          to: { type: 'string', description: 'Número internacional sin + o JID' },
+          to: { type: 'string', description: 'Número internacional sin + o JID (si se omite, devuelve todos los chats)' },
           limit: { type: 'number', description: 'Número de mensajes (por defecto 20)' }
-        },
-        required: ['to']
+        }
       }
     },
     {
