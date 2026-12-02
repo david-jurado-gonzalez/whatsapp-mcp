@@ -1,4 +1,4 @@
-const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, proto, generateWAMessageFromContent, downloadMediaMessage } = require('@whiskeysockets/baileys');
+const { default: makeWASocket, useMultiFileAuthState, fetchLatestBaileysVersion, DisconnectReason, proto, generateWAMessageFromContent, downloadMediaMessage } = require('@whiskeysockets/baileys');
 const QRCode = require('qrcode');
 const path = require('path');
 const os = require('os');
@@ -7,6 +7,94 @@ const fs = require('fs');
 const SESSION_DIR = path.join(os.homedir(), '.whatsapp-mcp', 'session');
 const QR_FILE = path.join(os.homedir(), '.whatsapp-mcp', 'qr.png');
 const MEDIA_DIR = path.join(os.homedir(), '.whatsapp-mcp', 'media');
+const LOCK_FILE = path.join(os.homedir(), '.whatsapp-mcp', 'mcp.lock');
+
+// ---------------------------------------------------------------------------
+// Candado de instancia única.
+//
+// Motivo: dos procesos de este servidor abiertos a la vez sobre el mismo
+// SESSION_DIR abren dos clientes Baileys con las mismas credenciales; WhatsApp
+// detecta un conflicto de dispositivo y revoca/desplaza el vínculo, dejando la
+// sesión corrupta y sin entrega real de mensajes. Para impedirlo, antes de
+// abrir el socket se toma un fichero-llave en exclusiva. Si ya hay otra
+// instancia viva, este proceso termina sin tocar la sesión.
+// ---------------------------------------------------------------------------
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM indica que el proceso existe pero no tenemos permiso para señalizarlo.
+    return error && error.code === 'EPERM';
+  }
+}
+
+function acquireSingleInstanceLock() {
+  try {
+    fs.mkdirSync(path.dirname(LOCK_FILE), { recursive: true });
+  } catch (error) {
+    // El directorio puede existir ya; cualquier otro fallo se resuelve al abrir el lock.
+  }
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      // 'wx' falla si el fichero existe y garantiza exclusión entre procesos.
+      const fd = fs.openSync(LOCK_FILE, 'wx');
+      fs.writeSync(fd, String(process.pid));
+      fs.closeSync(fd);
+      return true;
+    } catch (error) {
+      if (error.code !== 'EEXIST') {
+        return false;
+      }
+      // Ya hay lock: comprobar si su dueño sigue vivo.
+      let owner = NaN;
+      try {
+        owner = parseInt(fs.readFileSync(LOCK_FILE, 'utf8').trim(), 10);
+      } catch (readError) {
+        owner = NaN;
+      }
+      if (owner && owner !== process.pid && pidAlive(owner)) {
+        process.stderr.write(
+          `[whatsapp-mcp] Otra instancia ya está activa (PID ${owner}); se omite este arranque para no romper el vínculo de WhatsApp.\n`
+        );
+        return false;
+      }
+      // Lock huérfano (el dueño ya no existe): eliminarlo y reintentar una vez.
+      try {
+        fs.unlinkSync(LOCK_FILE);
+      } catch (unlinkError) {
+        // Si no se puede borrar, el siguiente intento volverá a fallar.
+      }
+    }
+  }
+  return false;
+}
+
+function releaseSingleInstanceLock() {
+  try {
+    const owner = parseInt(fs.readFileSync(LOCK_FILE, 'utf8').trim(), 10);
+    if (owner === process.pid) {
+      fs.unlinkSync(LOCK_FILE);
+    }
+  } catch (error) {
+    // Sin lock o ya retirado: nada que hacer.
+  }
+}
+
+if (!acquireSingleInstanceLock()) {
+  // Salida limpia: no se abre un segundo socket sobre la misma sesión.
+  process.exit(0);
+}
+
+process.on('exit', releaseSingleInstanceLock);
+process.on('SIGINT', () => {
+  releaseSingleInstanceLock();
+  process.exit(0);
+});
+process.on('SIGTERM', () => {
+  releaseSingleInstanceLock();
+  process.exit(0);
+});
 
 let sock = null;
 let isReady = false;
@@ -127,7 +215,9 @@ function buttonKind(msg) {
 
 async function startClient() {
   const { state, saveCreds } = await useMultiFileAuthState(SESSION_DIR);
+  const { version } = await fetchLatestBaileysVersion();
   sock = makeWASocket({
+    version,
     auth: state,
     browser: ['whatsapp-mcp', 'Chrome', '1.0'],
     printQRInTerminal: false,
